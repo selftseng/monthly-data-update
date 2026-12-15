@@ -150,30 +150,30 @@ def fetch_mops_month(session, year, month):
                     print(f"  [Warn] {url} -> {e}")
             if not fetched:
                 print(f"  [Miss] Could not fetch MOPS {year}-{month:02d} ({market}_{suffix})")
-            time.sleep(1.0)
+            time.sleep(0.8)
 
     return all_records
 
 
 def update_revenue_data():
     months, (latest_y, latest_m) = get_target_months(num_years=3)
-    print(f"=== MOPS Direct Scraper ===")
-    print(f"Target Range: {months[0]} ~ {months[-1]} (Latest: {latest_y}-{latest_m:02d})")
+    print(f"=== MOPS Incremental Scraper (Past 4 Months Refresh Mode) ===")
+    print(f"Dashboard Display Range: {months[0]} ~ {months[-1]} (Latest: {latest_y}-{latest_m:02d})")
 
-    if os.path.exists(CACHE_FILE):
+    # 僅鎖定「過去 4 個月」進行重新抓取與更新，其餘舊月份全部直接沿用 CACHE_FILE 歷史資料
+    recent_4_months = months[-4:]
+    recent_4_set = set(recent_4_months)
+
+    if os.path.exists(CACHE_FILE) and os.path.getsize(CACHE_FILE) > 100:
         df_cache = pd.read_csv(CACHE_FILE, dtype={"stock_id": str})
+        to_fetch = recent_4_months
+        print(f"Existing cache detected ({len(df_cache)} rows). Refreshing ONLY past 4 months: {to_fetch}")
     else:
         df_cache = pd.DataFrame(columns=["year", "month", "stock_id", "revenue_k"])
+        to_fetch = months
+        print(f"No existing cache found (initial run). Fetching full 3-year range: {len(to_fetch)} months")
 
-    month_counts = df_cache.groupby(["year", "month"])["stock_id"].nunique().to_dict() if not df_cache.empty else {}
-    to_fetch = [
-        ym for ym in months
-        if month_counts.get(ym, 0) < 1500 or ym == (latest_y, latest_m)
-    ]
-
-    print(f"Months to fetch from MOPS: {len(to_fetch)} -> {to_fetch}")
     session = create_session()
-
     primary_records = []
     secondary_records = []
 
@@ -188,22 +188,25 @@ def update_revenue_data():
                 primary_records.append(r)
                 p_cnt += 1
         print(f"  -> Extracted {p_cnt} primary company records for {y}-{m:02d}.")
-        time.sleep(1.5)
+        time.sleep(1.0)
 
     if primary_records or secondary_records:
         df_pri = pd.DataFrame(primary_records) if primary_records else pd.DataFrame(columns=["year", "month", "stock_id", "revenue_k"])
         df_sec = pd.DataFrame(secondary_records) if secondary_records else pd.DataFrame(columns=["year", "month", "stock_id", "revenue_k"])
 
+        # 先將新抓到的過去 4 個月主表數據覆蓋進 cache（確保修正/補公告營收即時更新）
         if not df_pri.empty:
             df_cache = pd.concat([df_cache, df_pri], ignore_index=True)
             df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="last")
 
+        # 若有附帶的去年同月/上月數據，僅在舊資料缺漏時補入（keep='first' 不覆蓋既有歷史資料）
         if not df_sec.empty:
             df_cache = pd.concat([df_cache, df_sec], ignore_index=True)
             df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="first")
 
-    valid_years = set(y for y, _ in months)
-    df_cache = df_cache[df_cache["year"].isin(valid_years)].copy()
+    # 僅保留三年顯示窗口內的月份，自動清理超過三年的過期月份
+    valid_ym_set = set(months)
+    df_cache = df_cache[df_cache.apply(lambda r: (int(r["year"]), int(r["month"])) in valid_ym_set, axis=1)].copy()
     df_cache = df_cache.sort_values(["year", "month", "stock_id"]).reset_index(drop=True)
     df_cache.to_csv(CACHE_FILE, index=False, encoding="utf-8-sig")
     print(f"Saved {CACHE_FILE} with {len(df_cache)} total records across {df_cache[['year','month']].drop_duplicates().shape[0]} months.")
@@ -295,7 +298,6 @@ def build_dashboard_json(df_rev, months, latest_ym):
                     "yoy": s_yoy,
                 })
 
-            # 依最新單月營收由高到低排序成分股
             stocks_info.sort(key=lambda x: x["rev_100m"] if x["rev_100m"] is not None else -1, reverse=True)
 
             sub_list.append({
