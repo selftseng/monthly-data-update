@@ -161,7 +161,7 @@
       margin: 16px auto 0;
       padding: 0 24px;
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(430px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
       gap: 18px;
     }
     @media (max-width: 520px) {
@@ -196,18 +196,21 @@
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-wrap: wrap;
     }
     .stock-pill {
-      font-size: 0.75rem;
+      font-size: 0.76rem;
       color: var(--accent-blue);
       background: rgba(56, 189, 248, 0.12);
-      padding: 2px 8px;
+      padding: 3px 9px;
       border-radius: 6px;
       cursor: pointer;
-      border: 1px solid rgba(56, 189, 248, 0.25);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      user-select: none;
+      transition: background 0.15s ease;
     }
     .stock-pill:hover {
-      background: rgba(56, 189, 248, 0.22);
+      background: rgba(56, 189, 248, 0.24);
     }
     .kpi-row {
       display: flex;
@@ -238,19 +241,78 @@
     }
     .stock-drawer {
       display: none;
-      background: rgba(15, 23, 42, 0.65);
+      background: rgba(15, 23, 42, 0.82);
       border: 1px solid var(--border-color);
-      border-radius: 8px;
-      padding: 10px;
+      border-radius: 10px;
+      padding: 10px 12px;
       font-size: 0.78rem;
-      color: var(--text-secondary);
-      max-height: 110px;
+      color: var(--text-primary);
+      max-height: 230px;
       overflow-y: auto;
-      line-height: 1.6;
     }
     .stock-drawer.open {
       display: block;
     }
+    .drawer-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      color: var(--text-secondary);
+      font-size: 0.74rem;
+    }
+    .stock-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-variant-numeric: tabular-nums;
+    }
+    .stock-table th {
+      text-align: right;
+      color: var(--text-secondary);
+      font-weight: 600;
+      padding: 4px 6px;
+      border-bottom: 1px solid var(--border-color);
+      position: sticky;
+      top: -10px;
+      background: #131c31;
+    }
+    .stock-table th:first-child {
+      text-align: left;
+    }
+    .stock-table td {
+      padding: 5px 6px;
+      text-align: right;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.35);
+      white-space: nowrap;
+    }
+    .stock-table td:first-child {
+      text-align: left;
+    }
+    .stock-table tr:hover td {
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .share-bar-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      justify-content: flex-end;
+    }
+    .share-bar-bg {
+      width: 44px;
+      height: 5px;
+      background: rgba(148, 163, 184, 0.2);
+      border-radius: 999px;
+      overflow: hidden;
+      display: inline-block;
+    }
+    .share-bar-fill {
+      height: 100%;
+      background: var(--accent-blue);
+      border-radius: 999px;
+    }
+    .txt-up { color: var(--up-color); font-weight: 600; }
+    .txt-down { color: var(--down-color); font-weight: 600; }
+    .txt-muted { color: var(--text-secondary); }
     .notice-banner {
       max-width: 1440px;
       margin: 14px auto 0;
@@ -309,7 +371,7 @@
 
 <div class="notice-banner" id="demo-banner" style="display:none;">
   <div class="notice-box">
-    <strong>提示：</strong>目前偵測到尚未連線至後端生成的 <code>dashboard_data.json</code>（或正以本機預覽模式開啟），畫面正以<strong>模擬結構化月營收數據</strong>展示完整三年 12 個月對比與 MoM / YoY 計算介面；部署至 GitHub Actions 後，每月 11 日 06:00 將自動寫入 MOPS 實際營收。
+    <strong>提示：</strong>目前偵測到尚未連線至後端生成的 <code>dashboard_data.json</code>（或正以本機預覽模式開啟），畫面正以<strong>模擬結構化月營收數據</strong>展示完整三年 12 個月對比、成分股營收佔比與 MoM / YoY 計算介面；部署至 GitHub Actions 後，每月 11 日 06:00 將自動寫入 MOPS 實際營收。
   </div>
 </div>
 
@@ -323,7 +385,7 @@ let globalData = null;
 let currentCategory = "AI相關";
 let activeCharts = [];
 
-// 產生本機預覽用模擬數據（當尚未執行 Python 抓取 MOPS 時自動啟用）
+// 產生本機預覽用模擬數據（含個股營收、比重、MoM 與 YoY）
 function generateFallbackData() {
   const years = [2024, 2025, 2026];
   const latest_ym = "2026-11";
@@ -342,8 +404,8 @@ function generateFallbackData() {
     });
 
     categories[cat] = Object.keys(grouped).map((sub, idx) => {
-      const stocks = grouped[sub];
-      const baseScale = stocks.length * (cat === "AI相關" ? 42 : cat === "非AI族群" ? 55 : 28);
+      const rawStocks = grouped[sub];
+      const baseScale = rawStocks.length * (cat === "AI相關" ? 42 : cat === "非AI族群" ? 55 : 28);
       const growthRate = cat === "AI相關" ? 1.24 : cat === "其他電子類" ? 1.06 : 1.04;
       const series = {};
 
@@ -363,11 +425,29 @@ function generateFallbackData() {
         series[String(y)] = arr;
       });
 
-      const curRev = series["2026"][10]; // 11月
-      const prevRev = series["2026"][9]; // 10月
-      const yoyRev = series["2025"][10]; // 去年11月
+      const curRev = series["2026"][10];
+      const prevRev = series["2026"][9];
+      const yoyRev = series["2025"][10];
       const mom = Number((((curRev - prevRev) / prevRev) * 100).toFixed(2));
       const yoy = Number((((curRev - yoyRev) / yoyRev) * 100).toFixed(2));
+
+      // 模擬各成分股權重分配（前幾檔龍頭權重較高）
+      const weights = rawStocks.map((_, sIdx) => Math.pow(0.78, sIdx) + 0.12);
+      const wSum = weights.reduce((a, b) => a + b, 0);
+      const stocks = rawStocks.map((s, sIdx) => {
+        const share = Number(((weights[sIdx] / wSum) * 100).toFixed(2));
+        const sRev = Number(((curRev * share) / 100).toFixed(2));
+        const sMom = Number((mom + ((sIdx % 5) - 2) * 1.8).toFixed(2));
+        const sYoy = Number((yoy + ((sIdx % 7) - 3) * 3.5).toFixed(2));
+        return {
+          "股票代號": s["股票代號"],
+          "股票名稱": s["股票名稱"],
+          "rev_100m": sRev,
+          "share_pct": share,
+          "mom": sMom,
+          "yoy": sYoy
+        };
+      }).sort((a, b) => b.rev_100m - a.rev_100m);
 
       return {
         name: sub,
@@ -403,6 +483,11 @@ function getBadgeClass(val) {
   return val >= 0 ? "kpi-up" : "kpi-down";
 }
 
+function getTxtClass(val) {
+  if (val === null || val === undefined || isNaN(val)) return "txt-muted";
+  return val >= 0 ? "txt-up" : "txt-down";
+}
+
 function renderSummary(items) {
   const bar = document.getElementById("summary-bar");
   const totalRev = items.reduce((acc, it) => acc + (it.latest_rev_100m || 0), 0);
@@ -435,7 +520,6 @@ function renderSummary(items) {
 }
 
 function renderCards() {
-  // 銷毀舊 Chart 實例避免記憶體洩漏
   activeCharts.forEach(c => c.destroy());
   activeCharts = [];
 
@@ -464,9 +548,9 @@ function renderCards() {
 
   const years = globalData.years.map(String);
   const yearStyles = [
-    { color: "#64748b", width: 2, dash: [4, 4] },   // 前年（虛線灰）
-    { color: "#38bdf8", width: 2.5, dash: [] },     // 去年（實線藍）
-    { color: "#f43f5e", width: 3.2, dash: [] }      // 今年最新（粗實線紅）
+    { color: "#64748b", width: 2, dash: [4, 4] },
+    { color: "#38bdf8", width: 2.5, dash: [] },
+    { color: "#f43f5e", width: 3.2, dash: [] }
   ];
 
   items.forEach((item, idx) => {
@@ -474,7 +558,34 @@ function renderCards() {
     card.className = "card";
     const canvasId = `chart-${idx}`;
     const drawerId = `drawer-${idx}`;
-    const stockTags = item.stocks.map(s => `${s["股票名稱"]}(${s["股票代號"]})`).join("、");
+    const isAutoOpen = keyword.length > 0;
+
+    // 組合每檔成分股的最新營收與佔細產業比重表格列
+    const stockRowsHtml = item.stocks.map(s => {
+      const revStr = (s.rev_100m !== null && s.rev_100m !== undefined)
+        ? s.rev_100m.toLocaleString("zh-TW", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+        : "N/A";
+      const shareVal = (s.share_pct !== null && s.share_pct !== undefined) ? s.share_pct : null;
+      const shareStr = shareVal !== null ? `${shareVal.toFixed(1)}%` : "N/A";
+      const barWidth = shareVal !== null ? Math.min(100, Math.max(2, shareVal)) : 0;
+      const isMatch = keyword && (s["股票代號"].includes(keyword) || s["股票名稱"].toLowerCase().includes(keyword));
+      const rowHighlight = isMatch ? 'style="background: rgba(56, 189, 248, 0.16);"' : '';
+
+      return `
+        <tr ${rowHighlight}>
+          <td><strong>${s["股票名稱"]}</strong> <span class="txt-muted">${s["股票代號"]}</span></td>
+          <td>${revStr}</td>
+          <td>
+            <div class="share-bar-wrap">
+              <span class="share-bar-bg"><span class="share-bar-fill" style="width:${barWidth}%"></span></span>
+              <span>${shareStr}</span>
+            </div>
+          </td>
+          <td class="${getTxtClass(s.mom)}">${formatPct(s.mom)}</td>
+          <td class="${getTxtClass(s.yoy)}">${formatPct(s.yoy)}</td>
+        </tr>
+      `;
+    }).join("");
 
     card.innerHTML = `
       <div class="card-header">
@@ -482,7 +593,7 @@ function renderCards() {
           <div class="sub-title">
             ${item.name}
             <span class="stock-pill" onclick="document.getElementById('${drawerId}').classList.toggle('open')">
-              ${item.stock_count} 檔成分股 ▾
+              ${item.stock_count} 檔成分股與營收佔比 ▾
             </span>
           </div>
         </div>
@@ -503,8 +614,25 @@ function renderCards() {
         </span>
       </div>
 
-      <div class="stock-drawer" id="${drawerId}">
-        <strong>成分股名單：</strong>${stockTags}
+      <div class="stock-drawer ${isAutoOpen ? 'open' : ''}" id="${drawerId}">
+        <div class="drawer-header">
+          <span>${globalData.latest_ym} 成分股營收明細（依單月營收排序）</span>
+          <span>單位：億元</span>
+        </div>
+        <table class="stock-table">
+          <thead>
+            <tr>
+              <th>個股</th>
+              <th>單月營收</th>
+              <th>佔細產業比重</th>
+              <th>MoM</th>
+              <th>YoY</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${stockRowsHtml}
+          </tbody>
+        </table>
       </div>
 
       <div class="chart-wrapper">
