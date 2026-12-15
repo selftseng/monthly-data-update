@@ -441,14 +441,16 @@
       }
       .tab-btn {
         flex-direction: column;
-        padding: 7px 4px;
+        padding: 5px 4px;
         font-size: 0.84rem;
-        gap: 2px;
-        min-height: 48px;
+        gap: 1px;
+        height: 44px;
+        min-height: 44px;
       }
       .tab-count {
-        font-size: 0.66rem;
+        font-size: 0.65rem;
         padding: 0 5px;
+        line-height: 1.2;
       }
       .controls {
         flex-direction: column;
@@ -456,7 +458,11 @@
       }
       .search-input, .sort-select {
         width: 100%;
+        height: 44px;
+        min-height: 44px;
+        padding: 0 12px;
         font-size: 16px; /* 防止 iOS 自動放大 */
+        line-height: 42px;
       }
       .summary-bar {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -902,8 +908,9 @@ async function init() {
     document.getElementById("demo-banner").style.display = "block";
   }
 
+  const cleanUpdatedAt = (globalData.updated_at || "").replace(/\s*CST\s*$/i, "").trim();
   document.getElementById("data-status").textContent =
-    `最新月份：${globalData.latest_ym} ｜ 更新：${globalData.updated_at}`;
+    `最新：${globalData.latest_ym} ｜ 更新：${cleanUpdatedAt}`;
 
   document.querySelectorAll(".tab-btn").forEach(btn => {
     btn.addEventListener("click", () => {
