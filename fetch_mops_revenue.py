@@ -5,6 +5,7 @@ import datetime
 import requests
 import pandas as pd
 from io import StringIO
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -24,8 +25,9 @@ MOPS_BASES = [
 TWSE_OPENAPI_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap05_L"
 TPEX_OPENAPI_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"
 
-# 3. 第三順位歷史月份備援：FinMind 公開月營收 API（單月全市場批次查詢，36 個月僅需 36 次請求）
+# 3. 第三順位歷史月份備援：FinMind 公開月營收 API（必須帶 data_id 查詢個股 2024-01 至今完整歷史）
 FINMIND_API_URL = "https://api.finmindtrade.com/api/v4/data"
+FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -40,19 +42,19 @@ def create_session():
     session = requests.Session()
     retries = Retry(
         total=2,
-        backoff_factor=1.5,
-        status_forcelist=[429, 500, 502, 503, 504],
+        backoff_factor=1.2,
+        status_forcelist=[500, 502, 503, 504],
         allowed_methods=["GET"],
     )
-    adapter = HTTPAdapter(max_retries=retries)
+    adapter = HTTPAdapter(max_retries=retries, pool_connections=20, pool_maxsize=20)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     session.headers.update(HEADERS)
     return session
 
 
-def get_target_months(num_years=3):
-    """計算過去 num_years 個年度至最新已公告月份的 (西元年, 月份) 清單（台灣時間 UTC+8）"""
+def get_target_months(start_year=2024):
+    """計算從 start_year 年 1 月至最新已公告月份的完整 (西元年, 月份) 清單（台灣時間 UTC+8）"""
     now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
     if now.day >= 11:
         latest_year = now.year if now.month > 1 else now.year - 1
@@ -61,7 +63,6 @@ def get_target_months(num_years=3):
         dt = now.replace(day=1) - datetime.timedelta(days=32)
         latest_year, latest_month = dt.year, dt.month
 
-    start_year = latest_year - (num_years - 1)
     months = []
     for y in range(start_year, latest_year + 1):
         max_m = 12 if y < latest_year else latest_month
@@ -179,16 +180,13 @@ def fetch_mops_month(session, year, month):
                     print(f"  [Warn] MOPS {url} -> {e}")
             if not fetched:
                 print(f"  [Miss] MOPS {year}-{month:02d} ({market}_{suffix}) unreachable")
-            time.sleep(0.5)
+            time.sleep(0.4)
 
     return all_records
 
 
 def fetch_official_openapi(session):
-    """
-    第二順位備援：台灣證交所 (TWSE) 與櫃買中心 (TPEx) 官方開放資料 OpenAPI。
-    同時擷取當月營收、上月營收與去年當月營收。
-    """
+    """第二順位備援：台灣證交所 (TWSE) 與櫃買中心 (TPEx) 官方開放資料 OpenAPI"""
     primary_records = []
     secondary_records = []
     detected_ym = None
@@ -241,57 +239,90 @@ def fetch_official_openapi(session):
     return primary_records, secondary_records, detected_ym
 
 
-def fetch_finmind_batch_by_month(session, year, month, target_stocks_set):
-    """
-    第三順位歷史月份備援：當境外機房連不上 MOPS 靜態表時，
-    透過 FinMind 公開月營收 API 依「單月全市場」批次補齊（36 個月僅需 36 次請求）。
-    """
-    next_y = year if month < 12 else year + 1
-    next_m = month + 1 if month < 12 else 1
-    after_y = next_y if next_m < 12 else next_y + 1
-    after_m = next_m + 1 if next_m < 12 else 1
+def fetch_finmind_single_stock(session, stock_id, start_date):
+    """透過 FinMind API 查詢單檔股票從 start_date 至今的所有歷史月營收（1 次請求抓完整多年！）"""
+    params = {
+        "dataset": "TaiwanStockMonthRevenue",
+        "data_id": stock_id,
+        "start_date": start_date,
+    }
+    if FINMIND_TOKEN:
+        params["token"] = FINMIND_TOKEN
 
-    start_date = f"{next_y}-{next_m:02d}-01"
-    end_date = f"{after_y}-{after_m:02d}-15"
-
-    records = []
     try:
-        params = {
-            "dataset": "TaiwanStockMonthRevenue",
-            "start_date": start_date,
-            "end_date": end_date,
-        }
-        resp = session.get(FINMIND_API_URL, params=params, timeout=30)
+        resp = session.get(FINMIND_API_URL, params=params, timeout=15)
+        if resp.status_code == 429:
+            return stock_id, [], True
         if resp.status_code == 200:
             js = resp.json()
+            if js.get("status") == 402 or "limit" in str(js.get("msg", "")).lower():
+                return stock_id, [], True
+            recs = []
             for row in js.get("data", []):
-                sid = str(row.get("stock_id", "")).strip()
                 ry = row.get("revenue_year")
                 rm = row.get("revenue_month")
                 rev_yuan = row.get("revenue")
-                if sid in target_stocks_set and ry == year and rm == month and rev_yuan is not None:
-                    records.append({
+                if ry and rm and rev_yuan is not None:
+                    recs.append({
                         "year": int(ry),
                         "month": int(rm),
-                        "stock_id": sid,
-                        "revenue_k": float(rev_yuan) / 1000.0,
+                        "stock_id": str(stock_id),
+                        "revenue_k": float(rev_yuan) / 1000.0,  # 元 -> 千元
                     })
-    except Exception as e:
-        print(f"  [Warn] FinMind batch fetch failed for {year}-{month:02d}: {e}")
-    return records
+            return stock_id, recs, False
+    except Exception:
+        pass
+    return stock_id, [], False
+
+
+def backfill_history_via_finmind(session, missing_stocks, start_date="2024-01-01"):
+    """
+    針對歷史月份尚缺資料的個股，並發呼叫 FinMind 抓取 2024-01-01 至今完整月營收。
+    每檔股票僅需 1 次 API 請求即可取回全部 35~36 個月數據！
+    """
+    print(f"Backfilling {len(missing_stocks)} stocks from {start_date} via FinMind (Token present: {bool(FINMIND_TOKEN)})...")
+    all_records = []
+    rate_limited = False
+
+    # 若有 FINMIND_TOKEN（3000次/小時）可用 8 執行緒並發；無 Token（600次/小時）用 3 執行緒溫和抓取
+    workers = 8 if FINMIND_TOKEN else 3
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {
+            executor.submit(fetch_finmind_single_stock, session, sid, start_date): sid
+            for sid in missing_stocks
+        }
+        completed = 0
+        for future in as_completed(futures):
+            sid, recs, is_429 = future.result()
+            completed += 1
+            if is_429:
+                if not rate_limited:
+                    print(f"[Warn] FinMind rate limit hit at {completed}/{len(missing_stocks)} stocks. Saving fetched progress so far...")
+                rate_limited = True
+                # 取消尚未開始的任務
+                for f in futures:
+                    f.cancel()
+                break
+            if recs:
+                all_records.extend(recs)
+            if completed % 100 == 0 or completed == len(missing_stocks):
+                print(f"  -> Progress: {completed}/{len(missing_stocks)} stocks queried ({len(all_records)} monthly rows collected)")
+
+    return all_records
 
 
 def update_revenue_data():
-    months, (target_latest_y, target_latest_m) = get_target_months(num_years=3)
+    months, (target_latest_y, target_latest_m) = get_target_months(start_year=2024)
     df_map = pd.read_csv(MAP_FILE, dtype={"股票代號": str})
     df_map["股票代號"] = df_map["股票代號"].str.strip()
-    target_stocks_set = set(df_map["股票代號"].unique().tolist())
+    all_target_stocks = sorted(df_map["股票代號"].unique().tolist())
+    target_stocks_set = set(all_target_stocks)
 
     session = create_session()
     primary_records = []
     secondary_records = []
 
-    # 讀取既有快取（若不存在或為空檔則建立空 DataFrame）
     if os.path.exists(CACHE_FILE) and os.path.getsize(CACHE_FILE) > 100:
         try:
             df_cache = pd.read_csv(CACHE_FILE, dtype={"stock_id": str})
@@ -301,7 +332,7 @@ def update_revenue_data():
     else:
         df_cache = pd.DataFrame(columns=["year", "month", "stock_id", "revenue_k"])
 
-    # 步驟 1：先測試連線 MOPS 最新月份，若 MOPS 在境外機房被擋，自動啟用 TWSE/TPEx 官方 OpenAPI 備援
+    # 步驟 1：先測試連線 MOPS 最新月份，若被擋則自動切換至 TWSE/TPEx 官方 OpenAPI
     latest_y, latest_m = target_latest_y, target_latest_m
     print(f"=== Step 1: Testing MOPS Direct Access for {latest_y}-{latest_m:02d} ===")
     mops_test_recs = fetch_mops_month(session, latest_y, latest_m)
@@ -315,18 +346,16 @@ def update_revenue_data():
             else:
                 primary_records.append(r)
     else:
-        print("MOPS direct access blocked/unreachable from runner IP. Switching to TWSE & TPEx Official OpenAPI backup...")
+        print("MOPS direct access blocked/unreachable from runner IP. Switching to TWSE & TPEx Official OpenAPI...")
         api_pri, api_sec, detected_ym = fetch_official_openapi(session)
         primary_records.extend(api_pri)
         secondary_records.extend(api_sec)
         if detected_ym:
             latest_y, latest_m = detected_ym
-            start_y = latest_y - 2
-            months = [(y, m) for y in range(start_y, latest_y + 1) for m in range(1, (12 if y < latest_y else latest_m) + 1)]
+            months = [(y, m) for y in range(2024, latest_y + 1) for m in range(1, (12 if y < latest_y else latest_m) + 1)]
 
-    print(f"Target 3-Year Display Window: {months[0]} ~ {months[-1]} (Latest: {latest_y}-{latest_m:02d})")
+    print(f"Target Range: 2024-01 ~ {latest_y}-{latest_m:02d} ({len(months)} months total)")
 
-    # 先將步驟 1 抓到的最新資料合併進暫存表，以準確計算各月份覆蓋率
     if primary_records:
         df_cache = pd.concat([df_cache, pd.DataFrame(primary_records)], ignore_index=True)
         df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="last")
@@ -336,48 +365,61 @@ def update_revenue_data():
         df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="first")
         secondary_records = []
 
-    # 步驟 2：智慧判斷「完整補齊」或「僅更新過去 4 個月」
-    # 檢查過去三年每個月在 958 檔目標股中的有效筆數（若全部月份皆 >= 700 檔，代表歷史底稿完整，只需更新最近 4 個月！）
+    # 步驟 2：檢查 2024-01 至今每一個月的成分股覆蓋率（需 >= 850 檔才算完整）
     if not df_cache.empty:
         target_cache = df_cache[df_cache["stock_id"].isin(target_stocks_set)]
         month_target_counts = target_cache.groupby(["year", "month"])["stock_id"].nunique().to_dict()
     else:
         month_target_counts = {}
 
-    incomplete_months = [ym for ym in months if month_target_counts.get(ym, 0) < 700]
+    incomplete_months = [ym for ym in months if month_target_counts.get(ym, 0) < 850]
     recent_4_months = months[-4:]
 
     if len(incomplete_months) == 0:
-        # 歷史底稿已完整 -> 僅抓取過去 4 個月加速更新
-        to_fetch = recent_4_months
-        print(f"=== Step 2: Fast Incremental Mode (All 3-year history intact, refreshing ONLY past 4 months: {to_fetch}) ===")
-    else:
-        # 首次執行或先前為空檔 -> 補齊所有缺漏月份（包含過去 4 個月）
-        to_fetch = sorted(list(set(incomplete_months + recent_4_months)))
-        print(f"=== Step 2: Backfill Mode ({len(incomplete_months)} incomplete months detected, fetching {len(to_fetch)} months) ===")
-
-    for idx, (y, m) in enumerate(to_fetch):
-        # 若該月剛在步驟 1 抓過且已達標，跳過重複抓取
-        if (y, m) == (latest_y, latest_m) and month_target_counts.get((y, m), 0) >= 700:
-            continue
-
-        print(f"[{idx+1}/{len(to_fetch)}] Fetching {y}-{m:02d} (cached target stocks: {month_target_counts.get((y, m), 0)})...")
+        # 2024-01 至今所有月份皆已完整 -> 僅更新最近 4 個月加速執行！
+        print(f"=== Step 2: Fast Incremental Mode (All {len(months)} months intact, refreshing ONLY past 4 months: {recent_4_months}) ===")
         if mops_reachable:
-            recs = fetch_mops_month(session, y, m)
-            p_cnt = 0
-            for r in recs:
-                if r.pop("_is_secondary", False):
-                    secondary_records.append(r)
-                else:
-                    primary_records.append(r)
-                    p_cnt += 1
-            print(f"  -> MOPS extracted {p_cnt} primary company records.")
-            time.sleep(1.0)
+            for (y, m) in recent_4_months:
+                if (y, m) == (latest_y, latest_m):
+                    continue
+                recs = fetch_mops_month(session, y, m)
+                for r in recs:
+                    if not r.pop("_is_secondary", False):
+                        primary_records.append(r)
+                time.sleep(0.8)
         else:
-            batch_recs = fetch_finmind_batch_by_month(session, y, m, target_stocks_set)
-            print(f"  -> FinMind batch backup returned {len(batch_recs)} target stocks.")
-            primary_records.extend(batch_recs)
-            time.sleep(1.2)
+            # 境外環境下，最近 4 個月中若前 2 個月（例如 2026-08、2026-09）需要更新，僅查有變動的個股
+            hist_records = backfill_history_via_finmind(session, all_target_stocks, start_date=f"{recent_4_months[0][0]}-{recent_4_months[0][1]:02d}-01")
+            primary_records.extend(hist_records)
+    else:
+        print(f"=== Step 2: Backfill Mode ({len(incomplete_months)}/{len(months)} months incomplete) ===")
+        if mops_reachable:
+            to_fetch = sorted(list(set(incomplete_months + recent_4_months)))
+            for idx, (y, m) in enumerate(to_fetch):
+                if (y, m) == (latest_y, latest_m) and month_target_counts.get((y, m), 0) >= 850:
+                    continue
+                print(f"[{idx+1}/{len(to_fetch)}] Fetching MOPS {y}-{m:02d}...")
+                recs = fetch_mops_month(session, y, m)
+                for r in recs:
+                    if r.pop("_is_secondary", False):
+                        secondary_records.append(r)
+                    else:
+                        primary_records.append(r)
+                time.sleep(0.8)
+        else:
+            # 找出在 2024-01 至今筆數不足的股票（例如目前只有 3 筆的股票），優先補齊！
+            if not df_cache.empty:
+                stk_month_cnt = df_cache[df_cache["stock_id"].isin(target_stocks_set)].groupby("stock_id").size().to_dict()
+            else:
+                stk_month_cnt = {}
+            # 依目前資料筆數由少到多排序（筆數最少的優先補齊，支援斷點續傳）
+            stocks_needing_history = sorted(
+                [sid for sid in all_target_stocks if stk_month_cnt.get(sid, 0) < len(months) - 2],
+                key=lambda s: stk_month_cnt.get(s, 0)
+            )
+            hist_records = backfill_history_via_finmind(session, stocks_needing_history, start_date="2024-01-01")
+            # 歷史資料放入 secondary（不覆蓋官方 OpenAPI 最新幾個月的權威數據）
+            secondary_records.extend(hist_records)
 
     if primary_records:
         df_cache = pd.concat([df_cache, pd.DataFrame(primary_records)], ignore_index=True)
@@ -386,7 +428,6 @@ def update_revenue_data():
         df_cache = pd.concat([df_cache, pd.DataFrame(secondary_records)], ignore_index=True)
         df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="first")
 
-    # 僅保留三年顯示窗口內的月份，自動清理過期月份
     valid_ym_set = set(months)
     if not df_cache.empty:
         df_cache = df_cache[df_cache.apply(lambda r: (int(r["year"]), int(r["month"])) in valid_ym_set, axis=1)].copy()
