@@ -14,15 +14,22 @@ MAP_FILE = "sub_industry_map.csv"
 CACHE_FILE = "mops_revenue_raw.csv"
 OUTPUT_JSON = "dashboard_data.json"
 
-# 公開資訊觀測站 (MOPS) 採用 IFRSs 後之月營業收入資訊彙總表靜態路徑
+# 1. 第一順位：公開資訊觀測站 (MOPS) 採用 IFRSs 後之月營業收入資訊彙總表
 MOPS_BASES = [
     "https://mops.twse.com.tw/nas/t21",
     "https://mopsov.twse.com.tw/nas/t21",
 ]
 
+# 2. 第二順位備援：證交所 (TWSE) 與 櫃買中心 (TPEx) 官方開放資料 OpenAPI（不擋境外機房 IP）
+TWSE_OPENAPI_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap05_L"
+TPEX_OPENAPI_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"
+
+# 3. 第三順位歷史月份備援：FinMind 公開月營收 API（單月全市場批次查詢，36 個月僅需 36 次請求）
+FINMIND_API_URL = "https://api.finmindtrade.com/api/v4/data"
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept": "application/json, text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8",
     "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
     "Referer": "https://mops.twse.com.tw/mops/web/t21sc04_ifrs",
     "Connection": "keep-alive",
@@ -32,8 +39,8 @@ HEADERS = {
 def create_session():
     session = requests.Session()
     retries = Retry(
-        total=3,
-        backoff_factor=2.0,
+        total=2,
+        backoff_factor=1.5,
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods=["GET"],
     )
@@ -61,6 +68,28 @@ def get_target_months(num_years=3):
         for m in range(1, max_m + 1):
             months.append((y, m))
     return months, (latest_year, latest_month)
+
+
+def parse_roc_ym(ym_str):
+    """將民國年月字串（例如 '11511'、'115/11'、'115-11'）轉為 (西元年, 月份)"""
+    s = str(ym_str).strip().replace("/", "").replace("-", "").replace(" ", "")
+    if len(s) == 5 and s.isdigit():
+        return int(s[:3]) + 1911, int(s[3:])
+    if len(s) == 4 and s.isdigit():
+        return int(s[:2]) + 1911, int(s[2:])
+    if len(s) == 6 and s.isdigit() and s.startswith("20"):
+        return int(s[:4]), int(s[4:])
+    return None, None
+
+
+def get_val_by_keywords(item_dict, keywords):
+    """模糊比對 JSON 欄位名稱，相容 TWSE 與 TPEx 欄位命名變體"""
+    for k, v in item_dict.items():
+        k_clean = str(k).strip()
+        for kw in keywords:
+            if kw == k_clean or kw in k_clean:
+                return v
+    return None
 
 
 def parse_mops_html_tables(html_text, year, month):
@@ -128,7 +157,7 @@ def parse_mops_html_tables(html_text, year, month):
 
 
 def fetch_mops_month(session, year, month):
-    """抓取指定西元年、月份的公開資訊觀測站 (MOPS) 上市(sii)與上櫃(otc)全體公司營收"""
+    """第一順位：直連公開資訊觀測站 (MOPS) 抓取單月上市(sii)與上櫃(otc)全體公司營收"""
     roc_year = year - 1911
     all_records = []
 
@@ -138,7 +167,7 @@ def fetch_mops_month(session, year, month):
             for base in MOPS_BASES:
                 url = f"{base}/{market}/t21sc03_{roc_year}_{month}_{suffix}.html"
                 try:
-                    resp = session.get(url, timeout=25, verify=False)
+                    resp = session.get(url, timeout=15, verify=False)
                     if resp.status_code == 200 and len(resp.text) > 500:
                         resp.encoding = "big5"
                         recs = parse_mops_html_tables(resp.text, year, month)
@@ -147,74 +176,230 @@ def fetch_mops_month(session, year, month):
                             fetched = True
                             break
                 except Exception as e:
-                    print(f"  [Warn] {url} -> {e}")
+                    print(f"  [Warn] MOPS {url} -> {e}")
             if not fetched:
-                print(f"  [Miss] Could not fetch MOPS {year}-{month:02d} ({market}_{suffix})")
-            time.sleep(0.8)
+                print(f"  [Miss] MOPS {year}-{month:02d} ({market}_{suffix}) unreachable")
+            time.sleep(0.5)
 
     return all_records
 
 
+def fetch_official_openapi(session):
+    """
+    第二順位備援：台灣證交所 (TWSE) 與櫃買中心 (TPEx) 官方開放資料 OpenAPI。
+    同時擷取當月營收、上月營收與去年當月營收。
+    """
+    primary_records = []
+    secondary_records = []
+    detected_ym = None
+
+    for market_name, url in [("TWSE上市", TWSE_OPENAPI_URL), ("TPEx上櫃", TPEX_OPENAPI_URL)]:
+        try:
+            print(f"Fetching {market_name} Official OpenAPI: {url}")
+            resp = session.get(url, timeout=30, verify=False)
+            resp.raise_for_status()
+            data = resp.json()
+            print(f"  -> {market_name} OpenAPI returned {len(data)} rows.")
+
+            matched_cnt = 0
+            for item in data:
+                raw_id = get_val_by_keywords(item, ["公司代號", "SecuritiesCompanyCode", "Code"])
+                stock_id = str(raw_id).strip() if raw_id is not None else ""
+                if not (len(stock_id) == 4 and stock_id.isdigit()):
+                    continue
+
+                ym_raw = get_val_by_keywords(item, ["資料年月", "YearMonth", "年月"])
+                y, m = parse_roc_ym(ym_raw)
+                if not y or not m:
+                    continue
+
+                if detected_ym is None or (y, m) > detected_ym:
+                    detected_ym = (y, m)
+
+                cur_raw = get_val_by_keywords(item, ["營業收入-當月營收", "當月營收", "MonthlyRevenue"])
+                cur_rev = pd.to_numeric(str(cur_raw).replace(",", ""), errors="coerce")
+                if pd.notna(cur_rev):
+                    primary_records.append({"year": y, "month": m, "stock_id": stock_id, "revenue_k": float(cur_rev)})
+                    matched_cnt += 1
+
+                prev_raw = get_val_by_keywords(item, ["營業收入-上月營收", "上月營收"])
+                prev_rev = pd.to_numeric(str(prev_raw).replace(",", ""), errors="coerce")
+                if pd.notna(prev_rev):
+                    py = y if m > 1 else y - 1
+                    pm = m - 1 if m > 1 else 12
+                    secondary_records.append({"year": py, "month": pm, "stock_id": stock_id, "revenue_k": float(prev_rev)})
+
+                yoy_raw = get_val_by_keywords(item, ["營業收入-去年當月營收", "去年當月營收", "去年同月營收"])
+                yoy_rev = pd.to_numeric(str(yoy_raw).replace(",", ""), errors="coerce")
+                if pd.notna(yoy_rev):
+                    secondary_records.append({"year": y - 1, "month": m, "stock_id": stock_id, "revenue_k": float(yoy_rev)})
+
+            print(f"  -> {market_name} OpenAPI parsed {matched_cnt} valid company current-month records.")
+        except Exception as e:
+            print(f"[Warn] {market_name} OpenAPI failed: {e}")
+
+    return primary_records, secondary_records, detected_ym
+
+
+def fetch_finmind_batch_by_month(session, year, month, target_stocks_set):
+    """
+    第三順位歷史月份備援：當境外機房連不上 MOPS 靜態表時，
+    透過 FinMind 公開月營收 API 依「單月全市場」批次補齊（36 個月僅需 36 次請求）。
+    """
+    next_y = year if month < 12 else year + 1
+    next_m = month + 1 if month < 12 else 1
+    after_y = next_y if next_m < 12 else next_y + 1
+    after_m = next_m + 1 if next_m < 12 else 1
+
+    start_date = f"{next_y}-{next_m:02d}-01"
+    end_date = f"{after_y}-{after_m:02d}-15"
+
+    records = []
+    try:
+        params = {
+            "dataset": "TaiwanStockMonthRevenue",
+            "start_date": start_date,
+            "end_date": end_date,
+        }
+        resp = session.get(FINMIND_API_URL, params=params, timeout=30)
+        if resp.status_code == 200:
+            js = resp.json()
+            for row in js.get("data", []):
+                sid = str(row.get("stock_id", "")).strip()
+                ry = row.get("revenue_year")
+                rm = row.get("revenue_month")
+                rev_yuan = row.get("revenue")
+                if sid in target_stocks_set and ry == year and rm == month and rev_yuan is not None:
+                    records.append({
+                        "year": int(ry),
+                        "month": int(rm),
+                        "stock_id": sid,
+                        "revenue_k": float(rev_yuan) / 1000.0,
+                    })
+    except Exception as e:
+        print(f"  [Warn] FinMind batch fetch failed for {year}-{month:02d}: {e}")
+    return records
+
+
 def update_revenue_data():
-    months, (latest_y, latest_m) = get_target_months(num_years=3)
-    print(f"=== MOPS Incremental Scraper (Past 4 Months Refresh Mode) ===")
-    print(f"Dashboard Display Range: {months[0]} ~ {months[-1]} (Latest: {latest_y}-{latest_m:02d})")
-
-    # 僅鎖定「過去 4 個月」進行重新抓取與更新，其餘舊月份全部直接沿用 CACHE_FILE 歷史資料
-    recent_4_months = months[-4:]
-    recent_4_set = set(recent_4_months)
-
-    if os.path.exists(CACHE_FILE) and os.path.getsize(CACHE_FILE) > 100:
-        df_cache = pd.read_csv(CACHE_FILE, dtype={"stock_id": str})
-        to_fetch = recent_4_months
-        print(f"Existing cache detected ({len(df_cache)} rows). Refreshing ONLY past 4 months: {to_fetch}")
-    else:
-        df_cache = pd.DataFrame(columns=["year", "month", "stock_id", "revenue_k"])
-        to_fetch = months
-        print(f"No existing cache found (initial run). Fetching full 3-year range: {len(to_fetch)} months")
+    months, (target_latest_y, target_latest_m) = get_target_months(num_years=3)
+    df_map = pd.read_csv(MAP_FILE, dtype={"股票代號": str})
+    df_map["股票代號"] = df_map["股票代號"].str.strip()
+    target_stocks_set = set(df_map["股票代號"].unique().tolist())
 
     session = create_session()
     primary_records = []
     secondary_records = []
 
-    for idx, (y, m) in enumerate(to_fetch):
-        print(f"[{idx+1}/{len(to_fetch)}] Fetching MOPS IFRSs revenue for {y}-{m:02d} (民國 {y-1911} 年 {m} 月)...")
-        recs = fetch_mops_month(session, y, m)
-        p_cnt = 0
-        for r in recs:
+    # 讀取既有快取（若不存在或為空檔則建立空 DataFrame）
+    if os.path.exists(CACHE_FILE) and os.path.getsize(CACHE_FILE) > 100:
+        try:
+            df_cache = pd.read_csv(CACHE_FILE, dtype={"stock_id": str})
+            df_cache["stock_id"] = df_cache["stock_id"].str.strip()
+        except Exception:
+            df_cache = pd.DataFrame(columns=["year", "month", "stock_id", "revenue_k"])
+    else:
+        df_cache = pd.DataFrame(columns=["year", "month", "stock_id", "revenue_k"])
+
+    # 步驟 1：先測試連線 MOPS 最新月份，若 MOPS 在境外機房被擋，自動啟用 TWSE/TPEx 官方 OpenAPI 備援
+    latest_y, latest_m = target_latest_y, target_latest_m
+    print(f"=== Step 1: Testing MOPS Direct Access for {latest_y}-{latest_m:02d} ===")
+    mops_test_recs = fetch_mops_month(session, latest_y, latest_m)
+    mops_reachable = any(not r.get("_is_secondary", False) for r in mops_test_recs)
+
+    if mops_reachable:
+        print("MOPS direct access succeeded! Using MOPS as primary source.")
+        for r in mops_test_recs:
             if r.pop("_is_secondary", False):
                 secondary_records.append(r)
             else:
                 primary_records.append(r)
-                p_cnt += 1
-        print(f"  -> Extracted {p_cnt} primary company records for {y}-{m:02d}.")
-        time.sleep(1.0)
+    else:
+        print("MOPS direct access blocked/unreachable from runner IP. Switching to TWSE & TPEx Official OpenAPI backup...")
+        api_pri, api_sec, detected_ym = fetch_official_openapi(session)
+        primary_records.extend(api_pri)
+        secondary_records.extend(api_sec)
+        if detected_ym:
+            latest_y, latest_m = detected_ym
+            start_y = latest_y - 2
+            months = [(y, m) for y in range(start_y, latest_y + 1) for m in range(1, (12 if y < latest_y else latest_m) + 1)]
 
-    if primary_records or secondary_records:
-        df_pri = pd.DataFrame(primary_records) if primary_records else pd.DataFrame(columns=["year", "month", "stock_id", "revenue_k"])
-        df_sec = pd.DataFrame(secondary_records) if secondary_records else pd.DataFrame(columns=["year", "month", "stock_id", "revenue_k"])
+    print(f"Target 3-Year Display Window: {months[0]} ~ {months[-1]} (Latest: {latest_y}-{latest_m:02d})")
 
-        # 先將新抓到的過去 4 個月主表數據覆蓋進 cache（確保修正/補公告營收即時更新）
-        if not df_pri.empty:
-            df_cache = pd.concat([df_cache, df_pri], ignore_index=True)
-            df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="last")
+    # 先將步驟 1 抓到的最新資料合併進暫存表，以準確計算各月份覆蓋率
+    if primary_records:
+        df_cache = pd.concat([df_cache, pd.DataFrame(primary_records)], ignore_index=True)
+        df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="last")
+        primary_records = []
+    if secondary_records:
+        df_cache = pd.concat([df_cache, pd.DataFrame(secondary_records)], ignore_index=True)
+        df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="first")
+        secondary_records = []
 
-        # 若有附帶的去年同月/上月數據，僅在舊資料缺漏時補入（keep='first' 不覆蓋既有歷史資料）
-        if not df_sec.empty:
-            df_cache = pd.concat([df_cache, df_sec], ignore_index=True)
-            df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="first")
+    # 步驟 2：智慧判斷「完整補齊」或「僅更新過去 4 個月」
+    # 檢查過去三年每個月在 958 檔目標股中的有效筆數（若全部月份皆 >= 700 檔，代表歷史底稿完整，只需更新最近 4 個月！）
+    if not df_cache.empty:
+        target_cache = df_cache[df_cache["stock_id"].isin(target_stocks_set)]
+        month_target_counts = target_cache.groupby(["year", "month"])["stock_id"].nunique().to_dict()
+    else:
+        month_target_counts = {}
 
-    # 僅保留三年顯示窗口內的月份，自動清理超過三年的過期月份
+    incomplete_months = [ym for ym in months if month_target_counts.get(ym, 0) < 700]
+    recent_4_months = months[-4:]
+
+    if len(incomplete_months) == 0:
+        # 歷史底稿已完整 -> 僅抓取過去 4 個月加速更新
+        to_fetch = recent_4_months
+        print(f"=== Step 2: Fast Incremental Mode (All 3-year history intact, refreshing ONLY past 4 months: {to_fetch}) ===")
+    else:
+        # 首次執行或先前為空檔 -> 補齊所有缺漏月份（包含過去 4 個月）
+        to_fetch = sorted(list(set(incomplete_months + recent_4_months)))
+        print(f"=== Step 2: Backfill Mode ({len(incomplete_months)} incomplete months detected, fetching {len(to_fetch)} months) ===")
+
+    for idx, (y, m) in enumerate(to_fetch):
+        # 若該月剛在步驟 1 抓過且已達標，跳過重複抓取
+        if (y, m) == (latest_y, latest_m) and month_target_counts.get((y, m), 0) >= 700:
+            continue
+
+        print(f"[{idx+1}/{len(to_fetch)}] Fetching {y}-{m:02d} (cached target stocks: {month_target_counts.get((y, m), 0)})...")
+        if mops_reachable:
+            recs = fetch_mops_month(session, y, m)
+            p_cnt = 0
+            for r in recs:
+                if r.pop("_is_secondary", False):
+                    secondary_records.append(r)
+                else:
+                    primary_records.append(r)
+                    p_cnt += 1
+            print(f"  -> MOPS extracted {p_cnt} primary company records.")
+            time.sleep(1.0)
+        else:
+            batch_recs = fetch_finmind_batch_by_month(session, y, m, target_stocks_set)
+            print(f"  -> FinMind batch backup returned {len(batch_recs)} target stocks.")
+            primary_records.extend(batch_recs)
+            time.sleep(1.2)
+
+    if primary_records:
+        df_cache = pd.concat([df_cache, pd.DataFrame(primary_records)], ignore_index=True)
+        df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="last")
+    if secondary_records:
+        df_cache = pd.concat([df_cache, pd.DataFrame(secondary_records)], ignore_index=True)
+        df_cache = df_cache.drop_duplicates(subset=["year", "month", "stock_id"], keep="first")
+
+    # 僅保留三年顯示窗口內的月份，自動清理過期月份
     valid_ym_set = set(months)
-    df_cache = df_cache[df_cache.apply(lambda r: (int(r["year"]), int(r["month"])) in valid_ym_set, axis=1)].copy()
-    df_cache = df_cache.sort_values(["year", "month", "stock_id"]).reset_index(drop=True)
+    if not df_cache.empty:
+        df_cache = df_cache[df_cache.apply(lambda r: (int(r["year"]), int(r["month"])) in valid_ym_set, axis=1)].copy()
+        df_cache = df_cache.sort_values(["year", "month", "stock_id"]).reset_index(drop=True)
+
     df_cache.to_csv(CACHE_FILE, index=False, encoding="utf-8-sig")
-    print(f"Saved {CACHE_FILE} with {len(df_cache)} total records across {df_cache[['year','month']].drop_duplicates().shape[0]} months.")
+    month_span = df_cache[["year", "month"]].drop_duplicates().shape[0] if not df_cache.empty else 0
+    print(f"Saved {CACHE_FILE} with {len(df_cache)} total records across {month_span} months.")
 
-    build_dashboard_json(df_cache, months, (latest_y, latest_m))
+    build_dashboard_json(df_cache, months, (latest_y, latest_m), mops_reachable)
 
 
-def build_dashboard_json(df_rev, months, latest_ym):
+def build_dashboard_json(df_rev, months, latest_ym, mops_reachable=True):
     df_map = pd.read_csv(MAP_FILE, dtype={"股票代號": str})
     df_map["股票代號"] = df_map["股票代號"].str.strip()
     latest_y, latest_m = latest_ym
@@ -223,32 +408,30 @@ def build_dashboard_json(df_rev, months, latest_ym):
     prev_m = latest_m - 1 if latest_m > 1 else 12
     yoy_y, yoy_m = latest_y - 1, latest_m
 
-    # 建立個股營收查詢字典 (year, month, stock_id) -> revenue_100m (億元)
     df_rev_clean = df_rev.copy()
-    df_rev_clean["stock_id"] = df_rev_clean["stock_id"].str.strip()
-    df_rev_clean["rev_100m"] = df_rev_clean["revenue_k"] / 100000.0
-    rev_lookup = df_rev_clean.set_index(["year", "month", "stock_id"])["rev_100m"].to_dict()
-
-    merged = pd.merge(
-        df_map,
-        df_rev_clean,
-        left_on="股票代號",
-        right_on="stock_id",
-        how="inner",
-    )
-
-    agg = (
-        merged.groupby(["大類", "細產業分類", "year", "month"], as_index=False)["revenue_k"]
-        .sum()
-    )
-    agg["revenue_100m"] = (agg["revenue_k"] / 100000.0).round(2)  # 千元 -> 億元
+    if not df_rev_clean.empty:
+        df_rev_clean["stock_id"] = df_rev_clean["stock_id"].str.strip()
+        df_rev_clean["rev_100m"] = df_rev_clean["revenue_k"] / 100000.0
+        rev_lookup = df_rev_clean.set_index(["year", "month", "stock_id"])["rev_100m"].to_dict()
+        merged = pd.merge(df_map, df_rev_clean, left_on="股票代號", right_on="stock_id", how="inner")
+        agg = merged.groupby(["大類", "細產業分類", "year", "month"], as_index=False)["revenue_k"].sum()
+        agg["revenue_100m"] = (agg["revenue_k"] / 100000.0).round(2)
+    else:
+        rev_lookup = {}
+        agg = pd.DataFrame(columns=["大類", "細產業分類", "year", "month", "revenue_k", "revenue_100m"])
 
     years_list = sorted(list(set(y for y, _ in months)))
     categories_order = ["AI相關", "其他電子類", "非AI族群"]
 
+    source_label = (
+        "公開資訊觀測站 (MOPS 採用IFRSs後之月營業收入資訊)"
+        if mops_reachable
+        else "公開資訊觀測站 / 證交所與櫃買中心官方 OpenAPI"
+    )
+
     output = {
         "updated_at": datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S CST"),
-        "source": "公開資訊觀測站 (MOPS 採用IFRSs後之月營業收入資訊)",
+        "source": source_label,
         "latest_ym": f"{latest_y}-{latest_m:02d}",
         "prev_ym": f"{prev_y}-{prev_m:02d}",
         "yoy_ym": f"{yoy_y}-{yoy_m:02d}",
@@ -275,7 +458,6 @@ def build_dashboard_json(df_rev, months, latest_ym):
             mom = round(((cur_rev - prev_rev) / prev_rev) * 100, 2) if (cur_rev and prev_rev and prev_rev != 0) else None
             yoy = round(((cur_rev - yoy_rev) / yoy_rev) * 100, 2) if (cur_rev and yoy_rev and yoy_rev != 0) else None
 
-            # 整理每檔成分股的最新單月營收、MoM、YoY 與佔該細產業比重 (%)
             sub_stocks_df = cat_map[cat_map["細產業分類"] == sub_name][["股票代號", "股票名稱"]].drop_duplicates(subset=["股票代號"])
             stocks_info = []
             for _, srow in sub_stocks_df.iterrows():
