@@ -2,7 +2,8 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
   <title>台股 40 大細產業每月營收合計追蹤儀表板（MOPS IFRSs）</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <style>
@@ -20,22 +21,34 @@
       --down-color: #10b981;   /* 台股習慣：綠跌 */
       --down-bg: rgba(16, 185, 129, 0.15);
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", Roboto, sans-serif;
       background-color: var(--bg-primary);
       color: var(--text-primary);
       line-height: 1.5;
-      padding-bottom: 48px;
+      padding-bottom: calc(48px + env(safe-area-inset-bottom));
     }
+
+    /* 頂部標題列：支援手機/平板自動折疊與瀏海安全區域 */
     header {
-      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      background: rgba(15, 23, 42, 0.92);
       border-bottom: 1px solid var(--border-color);
-      padding: 20px 24px;
+      padding: calc(14px + env(safe-area-inset-top)) 24px 14px;
       position: sticky;
       top: 0;
       z-index: 100;
-      backdrop-filter: blur(8px);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
     }
     .header-inner {
       max-width: 1440px;
@@ -44,33 +57,37 @@
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 12px;
+      gap: 8px 16px;
     }
     .title-group h1 {
-      font-size: 1.35rem;
+      font-size: clamp(1.08rem, 2.5vw, 1.35rem);
       font-weight: 700;
       letter-spacing: 0.02em;
       display: flex;
       align-items: center;
-      gap: 10px;
+      flex-wrap: wrap;
+      gap: 8px;
     }
     .badge-live {
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       background: rgba(56, 189, 248, 0.16);
       color: var(--accent-blue);
       border: 1px solid rgba(56, 189, 248, 0.4);
       padding: 2px 8px;
       border-radius: 999px;
       font-weight: 600;
+      white-space: nowrap;
     }
     .meta-info {
-      font-size: 0.82rem;
+      font-size: 0.78rem;
       color: var(--text-secondary);
-      margin-top: 4px;
+      margin-top: 2px;
     }
+
+    /* 分頁與搜尋排序控制列 */
     .sheet-tabs {
       max-width: 1440px;
-      margin: 20px auto 0;
+      margin: 16px auto 0;
       padding: 0 24px;
       display: flex;
       flex-wrap: wrap;
@@ -80,25 +97,34 @@
     }
     .tab-buttons {
       display: flex;
-      gap: 8px;
+      gap: 6px;
       background: var(--bg-secondary);
       padding: 5px;
       border-radius: 12px;
       border: 1px solid var(--border-color);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .tab-buttons::-webkit-scrollbar {
+      display: none;
     }
     .tab-btn {
       background: transparent;
       border: none;
       color: var(--text-secondary);
-      padding: 9px 20px;
+      padding: 9px 16px;
+      min-height: 42px;
       border-radius: 8px;
-      font-size: 0.95rem;
+      font-size: 0.92rem;
       font-weight: 600;
       cursor: pointer;
       transition: all 0.2s ease;
-      display: flex;
+      display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .tab-btn:hover {
       color: var(--text-primary);
@@ -110,7 +136,7 @@
       box-shadow: 0 2px 8px rgba(37, 99, 235, 0.4);
     }
     .tab-count {
-      font-size: 0.75rem;
+      font-size: 0.72rem;
       background: rgba(0,0,0,0.25);
       padding: 1px 7px;
       border-radius: 999px;
@@ -121,64 +147,73 @@
       align-items: center;
       flex-wrap: wrap;
     }
+    /* 16px 字體防止 iOS Safari 點擊輸入框自動放大畫面 */
     .search-input, .sort-select {
       background: var(--bg-secondary);
       border: 1px solid var(--border-color);
       color: var(--text-primary);
-      padding: 8px 12px;
+      padding: 9px 12px;
+      min-height: 42px;
       border-radius: 8px;
-      font-size: 0.85rem;
+      font-size: 0.88rem;
       outline: none;
+    }
+    .search-input {
+      min-width: 230px;
     }
     .search-input:focus, .sort-select:focus {
       border-color: var(--accent-blue);
     }
+
+    /* 摘要統計列 */
     .summary-bar {
       max-width: 1440px;
-      margin: 16px auto;
+      margin: 14px auto;
       padding: 0 24px;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 12px;
     }
     .stat-box {
       background: var(--bg-secondary);
       border: 1px solid var(--border-color);
       border-radius: 10px;
-      padding: 14px 16px;
+      padding: 12px 14px;
+      min-width: 0;
     }
     .stat-label {
-      font-size: 0.78rem;
+      font-size: 0.75rem;
       color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .stat-val {
-      font-size: 1.3rem;
+      font-size: 1.18rem;
       font-weight: 700;
-      margin-top: 2px;
+      margin-top: 3px;
+      word-break: break-word;
     }
+
+    /* 卡片網格：桌機多欄、平板雙欄、手機單欄完全貼合螢幕 */
     .grid-container {
       max-width: 1440px;
-      margin: 16px auto 0;
+      margin: 14px auto 0;
       padding: 0 24px;
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
-      gap: 18px;
-    }
-    @media (max-width: 520px) {
-      .grid-container {
-        grid-template-columns: 1fr;
-        padding: 0 12px;
-      }
+      grid-template-columns: repeat(auto-fill, minmax(430px, 1fr));
+      gap: 16px;
     }
     .card {
       background: var(--bg-card);
       border: 1px solid var(--border-color);
       border-radius: 14px;
-      padding: 16px 18px;
+      padding: 16px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
-      transition: transform 0.15s ease, border-color 0.15s ease;
+      gap: 10px;
+      min-width: 0;
+      transition: border-color 0.15s ease;
     }
     .card:hover {
       border-color: #475569;
@@ -187,10 +222,10 @@
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      gap: 8px;
+      gap: 10px;
     }
     .sub-title {
-      font-size: 1.08rem;
+      font-size: 1.05rem;
       font-weight: 700;
       color: var(--text-primary);
       display: flex;
@@ -199,18 +234,32 @@
       flex-wrap: wrap;
     }
     .stock-pill {
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       color: var(--accent-blue);
       background: rgba(56, 189, 248, 0.12);
-      padding: 3px 9px;
-      border-radius: 6px;
+      padding: 5px 10px;
+      min-height: 32px;
+      border-radius: 7px;
       cursor: pointer;
       border: 1px solid rgba(56, 189, 248, 0.3);
       user-select: none;
+      display: inline-flex;
+      align-items: center;
       transition: background 0.15s ease;
     }
-    .stock-pill:hover {
-      background: rgba(56, 189, 248, 0.24);
+    .stock-pill:hover, .stock-pill:active {
+      background: rgba(56, 189, 248, 0.25);
+    }
+    .rev-summary-box {
+      text-align: right;
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+    .rev-summary-box strong {
+      color: var(--text-primary);
+      font-size: 0.98rem;
+      display: block;
     }
     .kpi-row {
       display: flex;
@@ -219,7 +268,7 @@
       align-items: center;
     }
     .kpi-badge {
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       font-weight: 600;
       padding: 4px 10px;
       border-radius: 7px;
@@ -236,19 +285,22 @@
     }
     .chart-wrapper {
       position: relative;
-      height: 215px;
+      height: 220px;
       width: 100%;
     }
+
+    /* 成分股明細抽屜：支援小螢幕平滑水平捲動與凍結首欄 */
     .stock-drawer {
       display: none;
-      background: rgba(15, 23, 42, 0.82);
+      background: rgba(15, 23, 42, 0.85);
       border: 1px solid var(--border-color);
       border-radius: 10px;
-      padding: 10px 12px;
+      padding: 10px;
       font-size: 0.78rem;
       color: var(--text-primary);
-      max-height: 230px;
-      overflow-y: auto;
+      max-height: 240px;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
     }
     .stock-drawer.open {
       display: block;
@@ -259,7 +311,8 @@
       align-items: center;
       margin-bottom: 6px;
       color: var(--text-secondary);
-      font-size: 0.74rem;
+      font-size: 0.72rem;
+      gap: 8px;
     }
     .stock-table {
       width: 100%;
@@ -270,23 +323,33 @@
       text-align: right;
       color: var(--text-secondary);
       font-weight: 600;
-      padding: 4px 6px;
+      padding: 5px 6px;
       border-bottom: 1px solid var(--border-color);
       position: sticky;
       top: -10px;
       background: #131c31;
+      z-index: 2;
+      white-space: nowrap;
     }
     .stock-table th:first-child {
       text-align: left;
+      position: sticky;
+      left: -10px;
+      z-index: 3;
+      background: #131c31;
     }
     .stock-table td {
-      padding: 5px 6px;
+      padding: 6px 6px;
       text-align: right;
       border-bottom: 1px solid rgba(51, 65, 85, 0.35);
       white-space: nowrap;
     }
     .stock-table td:first-child {
       text-align: left;
+      position: sticky;
+      left: -10px;
+      background: #11192e;
+      z-index: 1;
     }
     .stock-table tr:hover td {
       background: rgba(255, 255, 255, 0.04);
@@ -294,11 +357,11 @@
     .share-bar-wrap {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       justify-content: flex-end;
     }
     .share-bar-bg {
-      width: 44px;
+      width: 38px;
       height: 5px;
       background: rgba(148, 163, 184, 0.2);
       border-radius: 999px;
@@ -315,7 +378,7 @@
     .txt-muted { color: var(--text-secondary); }
     .notice-banner {
       max-width: 1440px;
-      margin: 14px auto 0;
+      margin: 12px auto 0;
       padding: 0 24px;
     }
     .notice-box {
@@ -324,7 +387,115 @@
       color: #fbbf24;
       padding: 10px 14px;
       border-radius: 8px;
-      font-size: 0.82rem;
+      font-size: 0.8rem;
+    }
+
+    /* 平板直向與小型筆電斷點 (<= 1024px) */
+    @media (max-width: 1024px) {
+      header { padding-left: 16px; padding-right: 16px; }
+      .sheet-tabs, .summary-bar, .grid-container, .notice-banner {
+        padding-left: 16px;
+        padding-right: 16px;
+      }
+      .summary-bar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .grid-container {
+        grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+        gap: 14px;
+      }
+      .sheet-tabs {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .controls {
+        width: 100%;
+      }
+      .search-input {
+        flex: 1 1 200px;
+      }
+      .sort-select {
+        flex: 1 1 180px;
+      }
+    }
+
+    /* 手機直向與橫向斷點 (<= 640px) */
+    @media (max-width: 640px) {
+      header {
+        padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+        position: static; /* 手機版取消固定置頂，釋放垂直可視高度給圖表 */
+      }
+      .meta-info {
+        font-size: 0.73rem;
+      }
+      .sheet-tabs, .summary-bar, .grid-container, .notice-banner {
+        padding-left: 12px;
+        padding-right: 12px;
+      }
+      .tab-buttons {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        width: 100%;
+        gap: 4px;
+        padding: 4px;
+      }
+      .tab-btn {
+        flex-direction: column;
+        padding: 7px 4px;
+        font-size: 0.84rem;
+        gap: 2px;
+        min-height: 48px;
+      }
+      .tab-count {
+        font-size: 0.66rem;
+        padding: 0 5px;
+      }
+      .controls {
+        flex-direction: column;
+        gap: 8px;
+      }
+      .search-input, .sort-select {
+        width: 100%;
+        font-size: 16px; /* 防止 iOS 自動放大 */
+      }
+      .summary-bar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        margin: 12px auto;
+      }
+      .stat-box {
+        padding: 10px 12px;
+      }
+      .stat-val {
+        font-size: 1.02rem;
+      }
+      .grid-container {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .card {
+        padding: 13px 12px;
+        border-radius: 12px;
+      }
+      .sub-title {
+        font-size: 1rem;
+      }
+      .kpi-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+      }
+      .kpi-badge {
+        text-align: center;
+        font-size: 0.75rem;
+        padding: 5px 6px;
+      }
+      .chart-wrapper {
+        height: 205px;
+      }
+      .share-bar-bg {
+        display: none; /* 手機窄螢幕隱藏進度條保留空間給數字 */
+      }
     }
   </style>
 </head>
@@ -348,13 +519,16 @@
 <div class="sheet-tabs">
   <div class="tab-buttons" role="tablist">
     <button class="tab-btn active" data-cat="AI相關">
-      AI相關 <span class="tab-count" id="cnt-AI相關">16 類 / 353 檔</span>
+      <span>AI相關</span>
+      <span class="tab-count" id="cnt-AI相關">16 類 / 353 檔</span>
     </button>
     <button class="tab-btn" data-cat="其他電子類">
-      其他電子類 <span class="tab-count" id="cnt-其他電子類">12 類 / 222 檔</span>
+      <span>其他電子類</span>
+      <span class="tab-count" id="cnt-其他電子類">12 類 / 222 檔</span>
     </button>
     <button class="tab-btn" data-cat="非AI族群">
-      非AI族群 <span class="tab-count" id="cnt-非AI族群">12 類 / 383 檔</span>
+      <span>非AI族群</span>
+      <span class="tab-count" id="cnt-非AI族群">12 類 / 383 檔</span>
     </button>
   </div>
 
@@ -385,7 +559,10 @@ let globalData = null;
 let currentCategory = "AI相關";
 let activeCharts = [];
 
-// 產生本機預覽用模擬數據（含個股營收、比重、MoM 與 YoY）
+function isMobileScreen() {
+  return window.innerWidth <= 640;
+}
+
 function generateFallbackData() {
   const years = [2024, 2025, 2026];
   const latest_ym = "2026-11";
@@ -431,7 +608,6 @@ function generateFallbackData() {
       const mom = Number((((curRev - prevRev) / prevRev) * 100).toFixed(2));
       const yoy = Number((((curRev - yoyRev) / yoyRev) * 100).toFixed(2));
 
-      // 模擬各成分股權重分配（前幾檔龍頭權重較高）
       const weights = rawStocks.map((_, sIdx) => Math.pow(0.78, sIdx) + 0.12);
       const wSum = weights.reduce((a, b) => a + b, 0);
       const stocks = rawStocks.map((s, sIdx) => {
@@ -497,22 +673,22 @@ function renderSummary(items) {
 
   bar.innerHTML = `
     <div class="stat-box">
-      <div class="stat-label">${currentCategory} 細產業數 / 成分股合計</div>
+      <div class="stat-label">${currentCategory} 細產業 / 成分股</div>
       <div class="stat-val">${items.length} 類 / ${totalStocks} 檔</div>
     </div>
     <div class="stat-box">
-      <div class="stat-label">最新月份（${globalData.latest_ym}）合計總營收</div>
-      <div class="stat-val">${totalRev.toLocaleString("zh-TW", {maximumFractionDigits: 1})} 億元</div>
+      <div class="stat-label">最新（${globalData.latest_ym}）合計營收</div>
+      <div class="stat-val">${totalRev.toLocaleString("zh-TW", {maximumFractionDigits: 1})} 億</div>
     </div>
     <div class="stat-box">
-      <div class="stat-label">YoY 年增率最強細產業</div>
-      <div class="stat-val" style="color: var(--up-color); font-size: 1.1rem;">
+      <div class="stat-label">YoY 年增最強細產業</div>
+      <div class="stat-val" style="color: var(--up-color); font-size: 1rem;">
         ${topYoY ? `${topYoY.name} (${formatPct(topYoY.yoy)})` : "-"}
       </div>
     </div>
     <div class="stat-box">
-      <div class="stat-label">MoM 月增率最強細產業</div>
-      <div class="stat-val" style="color: var(--up-color); font-size: 1.1rem;">
+      <div class="stat-label">MoM 月增最強細產業</div>
+      <div class="stat-val" style="color: var(--up-color); font-size: 1rem;">
         ${topMoM ? `${topMoM.name} (${formatPct(topMoM.mom)})` : "-"}
       </div>
     </div>
@@ -526,6 +702,7 @@ function renderCards() {
   const grid = document.getElementById("cards-grid");
   const keyword = document.getElementById("search-box").value.trim().toLowerCase();
   const sortMode = document.getElementById("sort-select").value;
+  const mobile = isMobileScreen();
 
   let items = [...(globalData.categories[currentCategory] || [])];
 
@@ -553,6 +730,10 @@ function renderCards() {
     { color: "#f43f5e", width: 3.2, dash: [] }
   ];
 
+  const xLabels = mobile
+    ? ["1","2","3","4","5","6","7","8","9","10","11","12"]
+    : ["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"];
+
   items.forEach((item, idx) => {
     const card = document.createElement("div");
     card.className = "card";
@@ -560,7 +741,6 @@ function renderCards() {
     const drawerId = `drawer-${idx}`;
     const isAutoOpen = keyword.length > 0;
 
-    // 組合每檔成分股的最新營收與佔細產業比重表格列
     const stockRowsHtml = item.stocks.map(s => {
       const revStr = (s.rev_100m !== null && s.rev_100m !== undefined)
         ? s.rev_100m.toLocaleString("zh-TW", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -593,13 +773,13 @@ function renderCards() {
           <div class="sub-title">
             ${item.name}
             <span class="stock-pill" onclick="document.getElementById('${drawerId}').classList.toggle('open')">
-              ${item.stock_count} 檔成分股與營收佔比 ▾
+              ${item.stock_count} 檔明細與佔比 ▾
             </span>
           </div>
         </div>
-        <div style="text-align:right; font-size:0.78rem; color:var(--text-secondary);">
-          ${globalData.latest_ym} 合計<br/>
-          <strong style="color:var(--text-primary); font-size:0.98rem;">
+        <div class="rev-summary-box">
+          ${globalData.latest_ym} 合計
+          <strong>
             ${item.latest_rev_100m !== null ? item.latest_rev_100m.toLocaleString("zh-TW") + " 億" : "N/A"}
           </strong>
         </div>
@@ -616,7 +796,7 @@ function renderCards() {
 
       <div class="stock-drawer ${isAutoOpen ? 'open' : ''}" id="${drawerId}">
         <div class="drawer-header">
-          <span>${globalData.latest_ym} 成分股營收明細（依單月營收排序）</span>
+          <span>${globalData.latest_ym} 成分股明細（依營收排序）</span>
           <span>單位：億元</span>
         </div>
         <table class="stock-table">
@@ -624,7 +804,7 @@ function renderCards() {
             <tr>
               <th>個股</th>
               <th>單月營收</th>
-              <th>佔細產業比重</th>
+              <th>佔比</th>
               <th>MoM</th>
               <th>YoY</th>
             </tr>
@@ -644,7 +824,7 @@ function renderCards() {
     const datasets = years.map((y, yIndex) => {
       const st = yearStyles[yIndex] || { color: "#a855f7", width: 2, dash: [] };
       return {
-        label: `${y} 年`,
+        label: `${y}`,
         data: item.series[y] || [],
         borderColor: st.color,
         backgroundColor: st.color,
@@ -661,7 +841,7 @@ function renderCards() {
     const chart = new Chart(ctx, {
       type: "line",
       data: {
-        labels: ["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"],
+        labels: xLabels,
         datasets: datasets
       },
       options: {
@@ -672,24 +852,36 @@ function renderCards() {
           legend: {
             position: "top",
             align: "end",
-            labels: { color: "#cbd5e1", boxWidth: 16, font: { size: 11 } }
+            labels: {
+              color: "#cbd5e1",
+              boxWidth: mobile ? 12 : 16,
+              padding: mobile ? 8 : 12,
+              font: { size: mobile ? 10 : 11 }
+            }
           },
           tooltip: {
             callbacks: {
-              label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y !== null ? ctx.parsed.y.toLocaleString("zh-TW") + " 億元" : "尚未公布"}`
+              title: (items) => `${items[0].label.includes('月') ? items[0].label : items[0].label + '月'}`,
+              label: (ctx) => `${ctx.dataset.label}年: ${ctx.parsed.y !== null ? ctx.parsed.y.toLocaleString("zh-TW") + " 億元" : "尚未公布"}`
             }
           }
         },
         scales: {
           x: {
-            ticks: { color: "#94a3b8", font: { size: 11 } },
+            ticks: {
+              color: "#94a3b8",
+              font: { size: mobile ? 10 : 11 },
+              maxRotation: 0,
+              autoSkip: false
+            },
             grid: { color: "rgba(51, 65, 85, 0.4)" }
           },
           y: {
             ticks: {
               color: "#94a3b8",
-              font: { size: 11 },
-              callback: (v) => v.toLocaleString("zh-TW") + " 億"
+              font: { size: mobile ? 10 : 11 },
+              maxTicksLimit: mobile ? 5 : 7,
+              callback: (v) => v.toLocaleString("zh-TW") + (mobile ? "" : " 億")
             },
             grid: { color: "rgba(51, 65, 85, 0.4)" }
           }
@@ -711,7 +903,7 @@ async function init() {
   }
 
   document.getElementById("data-status").textContent =
-    `最新資料月份：${globalData.latest_ym} ｜ 系統更新時間：${globalData.updated_at}`;
+    `最新月份：${globalData.latest_ym} ｜ 更新：${globalData.updated_at}`;
 
   document.querySelectorAll(".tab-btn").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -724,6 +916,15 @@ async function init() {
 
   document.getElementById("search-box").addEventListener("input", renderCards);
   document.getElementById("sort-select").addEventListener("change", renderCards);
+
+  let lastMobile = isMobileScreen();
+  window.addEventListener("resize", () => {
+    const nowMobile = isMobileScreen();
+    if (nowMobile !== lastMobile) {
+      lastMobile = nowMobile;
+      renderCards();
+    }
+  });
 
   renderCards();
 }
