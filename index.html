@@ -215,22 +215,30 @@
     .stat-box {
       background: var(--bg-secondary);
       border: 1px solid var(--border-color);
-      border-radius: 10px;
-      padding: 12px 14px;
+      border-radius: 8px;
+      height: 42px;
+      min-height: 42px;
+      padding: 0 12px;
       min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
     }
     .stat-label {
-      font-size: 0.75rem;
+      font-size: 0.76rem;
       color: var(--text-secondary);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .stat-val {
+      font-size: 0.96rem;
+      font-weight: 700;
+      margin-top: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-    }
-    .stat-val {
-      font-size: 1.18rem;
-      font-weight: 700;
-      margin-top: 3px;
-      word-break: break-word;
+      text-align: right;
     }
 
     /* 卡片網格：桌機多欄、平板雙欄、手機單欄完全貼合螢幕 */
@@ -547,17 +555,23 @@
       }
       .stat-box {
         flex: 0 0 auto;
-        min-width: 142px;
-        max-width: 210px;
-        padding: 8px 11px;
+        height: 44px;
+        min-height: 44px;
+        min-width: 168px;
+        max-width: 255px;
+        padding: 0 10px;
         scroll-snap-align: start;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
       }
       .stat-label {
-        font-size: 0.7rem;
+        font-size: 0.72rem;
       }
       .stat-val {
-        font-size: 0.96rem;
-        margin-top: 2px;
+        font-size: 0.9rem;
+        margin-top: 0;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -921,10 +935,10 @@ function renderCards() {
 
       <div class="kpi-row">
         <span class="kpi-badge ${getBadgeClass(item.mom)}">
-          MoM 月增：${formatPct(item.mom)}
+          MoM：${formatPct(item.mom)}
         </span>
         <span class="kpi-badge ${getBadgeClass(item.yoy)}">
-          YoY 年增：${formatPct(item.yoy)}
+          YoY：${formatPct(item.yoy)}
         </span>
       </div>
 
