@@ -448,6 +448,9 @@
       }
       .controls {
         width: 100%;
+        display: flex;
+        flex-wrap: nowrap;
+        gap: 8px;
       }
       .search-wrap {
         flex: 1 1 200px;
@@ -499,8 +502,8 @@
         gap: 8px;
       }
       .controls {
-        display: grid;
-        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+        display: grid !important;
+        grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
         grid-template-rows: 44px;
         gap: 6px;
         width: 100%;
